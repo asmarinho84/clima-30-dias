@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Previsão 30 Dias por Cidade</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 24px auto; padding: 0 16px; background: #111418; color: #eef2f6; }
+    .box { display: flex; gap: 8px; margin-bottom: 16px; }
+    input { flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid #2b3340; background: #1a2028; color: #fff; font-size: 16px; }
+    button { padding: 10px 18px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    .meta { color: #9fb0c3; margin-bottom: 12px; font-size: 14px; }
+    table { width: 100%; border-collapse: collapse; background: #161b22; border-radius: 8px; overflow: hidden; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid #252e3a; text-align: left; font-size: 14px; }
+    th { background: #1f2733; color: #cfe0f5; }
+    .cond { white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <h2>Previsão para os Próximos 30 Dias (Open-Meteo)</h2>
+  <div class="box">
+    <input id="cidade" type="text" placeholder="Digite o nome da cidade" value="Conselheiro Lafaiete" />
+    <button onclick="buscar30Dias()">Buscar</button>
+  </div>
+  <div id="status" class="meta">Digite uma cidade e clique em Buscar.</div>
+  <div id="resultado"></div>
+
+  <script>
+    function mediaPorChave(hourlyObj, prefixo, idx) {
+      const chaves = Object.keys(hourlyObj).filter(k => k.startsWith(prefixo));
+      if (chaves.length === 0) return null;
+      let soma = 0, cont = 0;
+      for (const k of chaves) {
+        const v = hourlyObj[k]?.[idx];
+        if (typeof v === "number" && !Number.isNaN(v)) { soma += v; cont++; }
+      }
+      return cont > 0 ? soma / cont : null;
+    }
+
+    function classificarCondicao(chuvaMm, nuvensPct, radDiurnaWm2, temChuva) {
+      if (temChuva) {
+        if (chuvaMm >= 10) return { texto: "Chuva forte", simbolo: "⛈️" };
+        if (chuvaMm >= 1.0) return { texto: "Chuva", simbolo: "🌧️" };
+        if (chuvaMm >= 0.2) return { texto: "Chuva fraca / Pancadas", simbolo: "🌦️" };
+      }
+      if (nuvensPct !== null) {
+        if (nuvensPct >= 75) return { texto: "Nublado", simbolo: "☁️" };
+        if (nuvensPct >= 35) return { texto: "Parcialmente nublado", simbolo: "⛅" };
+        return { texto: "Sol", simbolo: "☀️" };
+      }
+      if (radDiurnaWm2 !== null) {
+        if (radDiurnaWm2 >= 320) return { texto: "Sol", simbolo: "☀️" };
+        if (radDiurnaWm2 >= 180) return { texto: "Parcialmente nublado", simbolo: "⛅" };
+        return { texto: "Nublado", simbolo: "☁️" };
+      }
+      return { texto: "-", simbolo: "" };
+    }
+
+    async function buscar30Dias() {
+      const nome = document.getElementById("cidade").value.trim();
+      const status = document.getElementById("status");
+      const resultado = document.getElementById("resultado");
+      if (!nome) return;
+
+      status.textContent = "Localizando cidade...";
+      resultado.innerHTML = "";
+
+      try {
+        const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(nome)}&count=1&language=pt&format=json`);
+        const geoData = await geoRes.json();
+        if (!geoData.results || geoData.results.length === 0) {
+          status.textContent = "Cidade não encontrada.";
+          return;
+        }
+        const loc = geoData.results[0];
+        status.textContent = `Buscando 30 dias para ${loc.name} (${loc.admin1 || ""}, ${loc.country_code})...`;
+
+        const modelo = "ecmwf_ifs025_ensemble";
+        const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${loc.latitude}&longitude=${loc.longitude}&models=${modelo}&hourly=temperature_2m,precipitation,cloud_cover,shortwave_radiation&forecast_days=30&timezone=auto`;
+        const wxRes = await fetch(url);
+        const wxData = await wxRes.json();
+        if (!wxRes.ok || wxData.error || !wxData.hourly || !Array.isArray(wxData.hourly.time)) {
+          throw new Error(wxData.reason || `HTTP ${wxRes.status}: resposta sem dados horários`);
+        }
+
+        const horas = wxData.hourly.time;
+        const porDia = new Map();
+        for (let i = 0; i < horas.length; i++) {
+          const horaStr = horas[i];
+          const dia = horaStr.slice(0, 10);
+          const horaNum = Number(horaStr.slice(11, 13));
+          const temp = mediaPorChave(wxData.hourly, "temperature_2m", i);
+          const chuva = mediaPorChave(wxData.hourly, "precipitation", i);
+          const nuvens = mediaPorChave(wxData.hourly, "cloud_cover", i);
+          const rad = mediaPorChave(wxData.hourly, "shortwave_radiation", i);
+
+          if (!porDia.has(dia)) {
+            porDia.set(dia, { min: Infinity, max: -Infinity, chuvaTotal: 0, chuvaCont: 0, nuvensSoma: 0, nuvensCont: 0, radDiurnaSoma: 0, radDiurnaCont: 0 });
+          }
+          const d = porDia.get(dia);
+          if (temp !== null) { if (temp < d.min) d.min = temp; if (temp > d.max) d.max = temp; }
+          if (chuva !== null) { d.chuvaTotal += chuva; d.chuvaCont++; }
+          if (nuvens !== null) { d.nuvensSoma += nuvens; d.nuvensCont++; }
+          if (rad !== null && horaNum >= 7 && horaNum <= 18) { d.radDiurnaSoma += rad; d.radDiurnaCont++; }
+        }
+
+        const diasOrdenados = Array.from(porDia.entries()).slice(0, 30);
+        let linhas = "";
+        diasOrdenados.forEach(([dia, info]) => {
+          const minTxt = info.min === Infinity ? "-" : `${info.min.toFixed(1)} °C`;
+          const maxTxt = info.max === -Infinity ? "-" : `${info.max.toFixed(1)} °C`;
+          const chuvaTxt = info.chuvaCont > 0 ? `${info.chuvaTotal.toFixed(1)} mm` : "-";
+          const nuvensMedia = info.nuvensCont > 0 ? info.nuvensSoma / info.nuvensCont : null;
+          const radDiurnaMedia = info.radDiurnaCont > 0 ? info.radDiurnaSoma / info.radDiurnaCont : null;
+          const cond = classificarCondicao(info.chuvaTotal, nuvensMedia, radDiurnaMedia, info.chuvaCont > 0);
+          const condTxt = cond.simbolo ? `${cond.simbolo} ${cond.texto}` : cond.texto;
+          linhas += `<tr><td>${dia}</td><td class="cond">${condTxt}</td><td>${minTxt}</td><td>${maxTxt}</td><td>${chuvaTxt}</td></tr>`;
+        });
+
+        status.textContent = `${loc.name} — ${diasOrdenados.length} dias (${modelo}).`;
+        resultado.innerHTML = `<table><thead><tr><th>Data</th><th>Condição</th><th>Mínima</th><th>Máxima</th><th>Chuva</th></tr></thead><tbody>${linhas}</tbody></table>`;
+      } catch (err) {
+        status.textContent = "Erro ao consultar a API: " + err.message;
+      }
+    }
+    buscar30Dias();
+  </script>
+</body>
+</html>
